@@ -6,7 +6,7 @@ Estudo da superfície mínima de Enneper em Python. O notebook usa SymPy para ca
 
 - [Abrir no Google Colab](https://colab.research.google.com/github/phelipee15/Superficie-Enneper/blob/main/Superficie_Enneper.ipynb)
 
-No Colab, escolha **Ambiente de execução → Executar tudo**. O painel inclui os mesmos controles do VS Code. Arraste o raio para explorar a superfície.
+No Colab, escolha **Ambiente de execução → Executar tudo**. O painel inclui os mesmos controles do VS Code. O gráfico e o ponto no disco acompanham o arraste dos controles.
 
 ## Executar no Windows
 
@@ -18,4 +18,4 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\jupyter-lab.exe
 ```
 
-Abra `Superficie_Enneper.ipynb` e execute todas as células. No VS Code, use **Selecionar Kernel → Ambientes do Python** e escolha `.venv\Scripts\python.exe`. No ambiente local, a superfície acompanha o raio durante o arraste.
+Abra `Superficie_Enneper.ipynb` e execute todas as células. No VS Code, use **Selecionar Kernel → Ambientes do Python** e escolha `.venv\Scripts\python.exe`. Os controles também atualizam durante o arraste.

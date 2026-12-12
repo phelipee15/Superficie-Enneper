@@ -255,13 +255,13 @@ CAMADAS = (
 )
 
 
-def controle_slider(nome, continuo=False):
+def controle_slider(nome):
     rotulo, minimo, maximo, passo, inicial, casas, largura = CONTROLES[nome]
     tipo = widgets.FloatSlider if casas else widgets.IntSlider
     return tipo(
         value=inicial, min=minimo, max=maximo, step=passo, description=rotulo,
         readout_format=f".{casas}f" if casas else "d",
-        continuous_update=continuo, style=ESTILO_SLIDER,
+        continuous_update=True, style=ESTILO_SLIDER,
         layout=widgets.Layout(width=f"{largura}px"),
     )
 
@@ -532,12 +532,13 @@ def painel_colab():
     desenhar(dadosIniciais, 'newPlot').then(() => {{
         mensagem.textContent = '';
         form.addEventListener('input', evento => {{
+            if (evento.target.type !== 'range') return;
             if (evento.target === raio) raioSelecionado = raio.valueAsNumber;
             mostrarLeituras();
-            if (evento.target === raio) atualizar();
+            atualizar();
         }});
         form.addEventListener('change', evento => {{
-            if (evento.target !== raio) atualizar();
+            if (evento.target.type !== 'range') atualizar();
         }});
         for (const botao of form.querySelectorAll('[data-raio]')) {{
             botao.addEventListener('click', () => {{
@@ -568,7 +569,7 @@ def painel_enneper():
     if "google.colab" in sys.modules:
         return painel_colab()
 
-    raio, modo = controle_slider("raio", continuo=True), seletor_modo()
+    raio, modo = controle_slider("raio"), seletor_modo()
     resolucao = controle_slider("resolucao")
     opacidade = controle_slider("opacidade")
     fracao = controle_slider("fracao")
