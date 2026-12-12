@@ -162,14 +162,14 @@ def traco_vetor(nome, cor):
     traco.showlegend = True
     return traco
 
-def painel_dominio():
+def painel_dominio(tipo=go.FigureWidget):
     disco = go.Scatter(fill="toself", fillcolor="#e0f1f2", name="Disco",
                       mode="lines", line=dict(color=AZUL, width=2),
                       hoverinfo="skip", showlegend=False)
     ponto = go.Scatter(mode="markers", marker=dict(color=LARANJA, size=10),
                        name="Parâmetro selecionado", showlegend=False,
                        hovertemplate="u=%{x:.3f}, v=%{y:.3f}<extra></extra>")
-    figura = go.FigureWidget([disco, ponto])
+    figura = tipo([disco, ponto])
     figura.update_layout(
         title=dict(text="Disco dos parâmetros", x=0.04, font=dict(size=15)),
         width=295, height=265, margin=dict(l=43, r=12, t=30, b=34), template="plotly_white",
@@ -178,7 +178,7 @@ def painel_dominio():
     )
     return figura
 
-def figura_dashboard():
+def figura_dashboard(tipo=go.FigureWidget):
     ponto = go.Scatter3d(
         name="Ponto selecionado", mode="markers",
         marker=dict(color=LARANJA, size=6, line=dict(color=BRANCO, width=1)),
@@ -200,7 +200,7 @@ def figura_dashboard():
     )
     secoes = [linha_3d("Seção " + nome, cor, 5, dash="dash")
               for nome, cor in [("k₁", AZUL), ("k₂", ROXO)]]
-    figura = go.FigureWidget([
+    figura = tipo([
         traco_superficie(), linha_3d("Bordo", ESCURO, 6), linha_3d("Malha", CINZA, 2),
         *cruzamentos, extremos, plano, *secoes,
         traco_vetor("Xᵤ", AZUL), traco_vetor("Xᵥ", ROXO), traco_vetor("N", LARANJA), ponto,
@@ -240,11 +240,29 @@ def colorir(traco, modo, uv, z, r):
     traco.colorbar = dict(title=titulo, thickness=13, len=0.62, x=0.97)
 
 
-def controle_raio(continuo):
-    return widgets.FloatSlider(
-        value=RAIO_INICIAL, min=0.1, max=3, step=0.01, description="Raio r",
-        readout_format=".3f", continuous_update=continuo, style=ESTILO_SLIDER,
-        layout=widgets.Layout(width="245px"),
+CONTROLES = {
+    "raio": ("Raio r", 0.1, 3, 0.01, RAIO_INICIAL, 3, 245),
+    "resolucao": ("Anéis", 8, 42, 1, RESOLUCAO_INICIAL, 0, 225),
+    "opacidade": ("Opacidade", 0.15, 1, 0.01, 0.94, 2, 225),
+    "fracao": ("ρ/r", 0, 1, 0.01, 0.56, 2, 245),
+    "angulo": ("θ (°)", 0, 359, 1, 35, 0, 245),
+}
+CAMADAS = (
+    ("bordo", "Bordo", True), ("malha", "Malha", False),
+    ("tangentes", "Tangentes", False), ("normal", "Normal", False),
+    ("plano", "Plano tangente", False), ("secoes", "Seções principais", False),
+    ("duplas", "Autointerseções", True),
+)
+
+
+def controle_slider(nome, continuo=False):
+    rotulo, minimo, maximo, passo, inicial, casas, largura = CONTROLES[nome]
+    tipo = widgets.FloatSlider if casas else widgets.IntSlider
+    return tipo(
+        value=inicial, min=minimo, max=maximo, step=passo, description=rotulo,
+        readout_format=f".{casas}f" if casas else "d",
+        continuous_update=continuo, style=ESTILO_SLIDER,
+        layout=widgets.Layout(width=f"{largura}px"),
     )
 
 
@@ -255,103 +273,294 @@ def seletor_modo():
     )
 
 
-def figura_colab(r, modo):
-    """Prepara a figura exibida diretamente na saída de uma célula do Colab."""
-    figura = figura_base(r, so_bordo=modo in ("bordo", "malha"))
-    if modo == "malha":
-        figura.data[0].visible = False
-        traco = linha_3d("Malha", AZUL, 3)
-        traco.x, traco.y, traco.z = linhas_parametricas(r)
-        figura.add_trace(traco)
-    elif modo != "bordo":
-        traco = figura.data[0]
-        colorir(traco, modo, np.asarray(traco.customdata).T, np.asarray(traco.z), r)
+def preencher_malha(superficie, uv, modo, r):
+    xyz = enneper(*uv)
+    # Listas evitam a reconciliação ambígua de arrays pelo FigureWidget.
+    superficie.x, superficie.y, superficie.z = xyz.tolist()
+    superficie.customdata = uv.T.tolist()
+    colorir(superficie, modo, uv, xyz[2], r)
 
-    titulo = "H = 0 em todo o disco" if modo == "H" else ROTULOS_MODO[modo]
-    figura.update_layout(title_text=titulo)
-    return figura
 
+def preencher_disco(bordo, dominio, disco, r):
+    bordo.x, bordo.y, bordo.z = enneper(*disco).tolist()
+    dominio.data[0].x, dominio.data[0].y = disco.tolist()
+    limite = 1.12*r
+    dominio.layout.xaxis.range = dominio.layout.yaxis.range = [-limite, limite]
+
+
+def preencher_camadas(figura, r, modo, ativo):
+    (superficie, bordo, grade, dupla_a, dupla_b, extremos, plano, secao_u, secao_v,
+     seta_u, seta_v, seta_n, ponto) = figura.data
+    isolado = modo == "bordo"
+    mostrar_grade = not isolado and (ativo["malha"] or modo == "malha")
+    mostrar_extremos = not isolado and ativo["duplas"] and r >= RAIO_CRITICO
+    mostrar_duplas = mostrar_extremos and r > RAIO_CRITICO
+    superficie.visible = modo not in ("bordo", "malha")
+    bordo.visible = isolado or ativo["bordo"]
+    grade.visible = mostrar_grade
+    if mostrar_grade:
+        xyz = linhas_parametricas(r)
+        grade.x, grade.y, grade.z = np.where(np.isnan(xyz), None, xyz).tolist()
+    extremos.visible = mostrar_extremos
+    dupla_a.visible = dupla_b.visible = mostrar_duplas
+    if mostrar_duplas:
+        for traco, xyz in zip((dupla_a, dupla_b), curvas_duplas(r)):
+            traco.x, traco.y, traco.z = xyz.tolist()
+    ponto.visible = not isolado
+    plano.visible = not isolado and ativo["plano"]
+    seta_u.visible = seta_v.visible = not isolado and ativo["tangentes"]
+    seta_n.visible = not isolado and ativo["normal"]
+    secao_u.visible = secao_v.visible = not isolado and ativo["secoes"]
+
+
+def preencher_ponto(figura, dominio, r, fracao, angulo, modo, ativo):
+    plano, secao_u, secao_v, seta_u, seta_v, seta_n, ponto = figura.data[6:]
+    u, v = polar(fracao*r, np.deg2rad(angulo))
+    p, a, b, n, (kg, hm, ka, kb) = dados_ponto(u, v)
+    tang_u, tang_v = a/np.linalg.norm(a), b/np.linalg.norm(b)
+    escala = 0.24*r*np.sqrt(1+r*r)
+    mostrar_ponto = modo != "bordo"
+    ponto.x, ponto.y, ponto.z = p[:, None].tolist()
+    dominio.data[1].x, dominio.data[1].y = [u], [v]
+    if mostrar_ponto and ativo["plano"]:
+        cantos = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        xyz = np.column_stack([p + 0.65*escala*(s*tang_u + t*tang_v) for s, t in cantos])
+        plano.x, plano.y, plano.z = xyz.tolist()
+    vetores = [
+        (seta_u, tang_u, n, "tangentes"), (seta_v, tang_v, n, "tangentes"),
+        (seta_n, n, tang_u, "normal"),
+    ]
+    for seta, versor, transversal, chave in vetores:
+        if mostrar_ponto and ativo[chave]:
+            ponta = p + escala*versor
+            base = ponta - 0.24*escala*versor
+            asa = 0.11*escala*transversal
+            xyz = np.column_stack([p, ponta, base + asa, ponta, base - asa])
+            seta.x, seta.y, seta.z = xyz.tolist()
+    if mostrar_ponto and ativo["secoes"]:
+        limite = min(0.35, 0.75*escala)
+        passo = np.linspace(-limite, limite, 31)
+        for secao, tangente, k in [(secao_u, tang_u, ka), (secao_v, tang_v, kb)]:
+            xyz = p[:, None] + tangente[:, None]*passo + n[:, None]*(k*passo**2/2)
+            secao.x, secao.y, secao.z = xyz.tolist()
+
+    def vetor(valores):
+        return "(" + ", ".join(f"{q:.4f}" for q in valores) + ")"
+
+    return (
+        f'<div style="border-top:1px solid {BORDA}; padding:10px 4px; color:{ESCURO}">'
+        f'<b>Ponto hiperbólico</b><br>(u, v) = {vetor((u, v))}<br>'
+        f'X = {vetor(p)}<br>Xᵤ = {vetor(a)}<br>Xᵥ = {vetor(b)}<br>N = {vetor(n)}<br>'
+        f'K = {kg:.5g} · H = {hm:g}<br>k₁ = {ka:.5g} · k₂ = {kb:.5g}</div>'
+    )
+
+
+def titulo_modo(modo):
+    return dict(
+        text="H = 0 em todo o disco" if modo == "H" else ROTULOS_MODO[modo],
+        x=0.035, font=dict(size=17),
+    )
+
+
+def texto_indicadores(r):
+    area, comprimento = area_bordo(r)
+    estabilidade, intersecoes = estado_raio(r)
+    return (
+        f'<div style="padding:10px 12px; border-top:1px solid {BORDA}; '
+        f'border-bottom:1px solid {BORDA}; color:{ESCURO}; line-height:1.7">'
+        f'<b>r = {r:.5g}</b> &nbsp; H = 0 &nbsp; A = {area:.4f} unid.² '
+        f'&nbsp; L = {comprimento:.4f} unid.<br>'
+        f'<b>Estabilidade</b> {estabilidade} &nbsp; <b>Autointerseções</b> {intersecoes}</div>'
+    )
 
 def painel_colab():
-    """Exibe controles e gráfico na mesma saída HTML."""
-    from json import loads
+    """Exibe os controles e as duas figuras na mesma saída HTML do Colab."""
+    from json import dumps, loads
+    from uuid import uuid4
 
     from google.colab import output
     from IPython.display import HTML, JSON
+    from plotly.offline import get_plotlyjs_version
 
-    def atualizar(r, modo, revisao):
-        r = float(r)
-        if not 0.1 <= r <= 3 or modo not in ROTULOS_MODO:
-            raise ValueError("Raio ou modo de visualização inválido.")
-        figura = figura_colab(r, modo)
+    def quadro(valores, revisao):
+        numeros = {}
+        for nome, (_, minimo, maximo, _, _, casas, _) in CONTROLES.items():
+            valor = float(valores[nome]) if casas else int(valores[nome])
+            if not minimo <= valor <= maximo:
+                raise ValueError(f"Valor inválido para {nome}.")
+            numeros[nome] = valor
+        modo = valores["modo"]
+        if modo not in ROTULOS_MODO:
+            raise ValueError("Modo de visualização inválido.")
+        ativo = {nome: bool(valores[nome]) for nome, _, _ in CAMADAS}
+
+        r, resolucao = numeros["raio"], numeros["resolucao"]
+        figura, dominio = figura_dashboard(go.Figure), painel_dominio(go.Figure)
+        superficie, bordo = figura.data[:2]
+        superficie.opacity = numeros["opacidade"]
+        uv, faces = malha_disco(r, resolucao, 4*resolucao)
+        superficie.i, superficie.j, superficie.k = faces.T.tolist()
+        preencher_malha(superficie, uv, modo, r)
+        preencher_disco(bordo, dominio, circunferencia(r), r)
+        preencher_camadas(figura, r, modo, ativo)
+        ficha = preencher_ponto(figura, dominio, r, numeros["fracao"], numeros["angulo"], modo, ativo)
+        figura.layout.title = titulo_modo(modo)
         figura.layout.scene.uirevision = f"camera-colab-{int(revisao)}"
-        return JSON(loads(figura.to_json()))
+        dominio.layout.width = None
+        return {
+            "superficie": loads(figura.to_json()), "dominio": loads(dominio.to_json()),
+            "indicadores": texto_indicadores(r), "ficha": ficha,
+        }
 
-    output.register_callback("enneper.figura", atualizar)
+    def atualizar(valores, revisao):
+        return JSON(quadro(valores, revisao))
+
+    identificador = f"enneper-{uuid4().hex}"
+    callback = f"enneper.{identificador}"
+    output.register_callback(callback, atualizar)
+
+    def slider(nome):
+        rotulo, minimo, maximo, passo, inicial, casas, _ = CONTROLES[nome]
+        return (
+            f'<label>{rotulo} <input name="{nome}" type="range" min="{minimo}" max="{maximo}" '
+            f'step="{passo}" value="{inicial}" data-casas="{casas}"> '
+            f'<output>{inicial:.{casas}f}</output></label>'
+        )
 
     opcoes = "".join(f'<option value="{modo}">{rotulo}</option>' for rotulo, modo in MODOS)
-    controles = f"""
-<div class="enneper-controles" style="display:flex; align-items:center; flex-wrap:wrap;
-     gap:10px 18px; padding:10px 14px; background:#f3f7f9; color:#15354b; font:14px system-ui">
-  <label>Raio r
-    <input type="range" min="0.1" max="3" step="0.01" value="{RAIO_INICIAL}"
-           style="accent-color:#0057b8; vertical-align:middle">
-    <output>{RAIO_INICIAL:.3f}</output>
-  </label>
-  <label>Visualização <select>{opcoes}</select></label>
-  <button type="button">Restaurar padrões</button>
-  <span role="status">Carregando a figura…</span>
-</div>
-"""
-    script = """
-const grafico = document.getElementById('{plot_id}');
-const controles = grafico.closest('.enneper-colab').querySelector('.enneper-controles');
-const raio = controles.querySelector('input');
-const leitura = controles.querySelector('output');
-const modo = controles.querySelector('select');
-const reset = controles.querySelector('button');
-const estado = controles.querySelector('[role="status"]');
-let pedido = 0;
-let revisao = 0;
-
-async function atualizar() {
-    const atual = ++pedido;
-    estado.textContent = 'Atualizando…';
-    try {
-        const resposta = await google.colab.kernel.invokeFunction(
-            'enneper.figura', [raio.valueAsNumber, modo.value, revisao], {}
-        );
-        if (atual !== pedido) return;
-        const figura = resposta.data['application/json'];
-        await Plotly.react(grafico, figura.data, figura.layout, {responsive: true});
-        estado.textContent = '';
-    } catch (erro) {
-        if (atual === pedido) {
-            estado.textContent = 'Execute a célula novamente para atualizar a figura.';
-        }
-        console.error(erro);
-    }
-}
-
-raio.addEventListener('input', () => { leitura.value = raio.valueAsNumber.toFixed(3); });
-raio.addEventListener('change', atualizar);
-modo.addEventListener('change', atualizar);
-reset.addEventListener('click', () => {
-    raio.value = raio.defaultValue;
-    leitura.value = raio.valueAsNumber.toFixed(3);
-    modo.selectedIndex = 0;
-    revisao++;
-    atualizar();
-});
-estado.textContent = '';
-"""
-    figura = figura_colab(RAIO_INICIAL, "uniforme")
-    figura.layout.scene.uirevision = "camera-colab-0"
-    grafico = figura.to_html(
-        full_html=False, include_plotlyjs="cdn", post_script=script,
-        config={"responsive": True},
+    atalhos = "".join(f'<button type="button" data-raio="{r}">{rotulo}</button>' for rotulo, r in RAIOS_EXEMPLO)
+    caixas = "".join(
+        f'<label><input name="{nome}" type="checkbox"{" checked" if inicial else ""}> {rotulo}</label>'
+        for nome, rotulo, inicial in CAMADAS
     )
-    return HTML(f'<div class="enneper-colab">{controles}{grafico}</div>')
+    iniciais = {nome: dados[4] for nome, dados in CONTROLES.items()}
+    iniciais.update({nome: inicial for nome, _, inicial in CAMADAS}, modo="uniforme")
+    primeiro = quadro(iniciais, 0)
+    estados_iniciais = dumps(primeiro).replace("<", r"\u003c")
+
+    return HTML(f"""
+<style>
+.enneper-colab {{ background:white; color:#15354b; font:14px system-ui; padding:6px; }}
+.enneper-colab form {{ margin:0; }}
+.enneper-colab .linha {{ display:flex; align-items:center; gap:6px 14px; flex-wrap:wrap; padding:4px 0; }}
+.enneper-colab label {{ display:inline-flex; align-items:center; gap:5px; }}
+.enneper-colab input {{ accent-color:#0057b8; }}
+.enneper-colab input[type=range] {{ width:116px; }}
+.enneper-colab output {{ width:3.3em; text-align:right; }}
+.enneper-colab select, .enneper-colab button {{
+    background:#edf2f5; color:#15354b; border:1px solid #d4dfe6; padding:4px 7px;
+}}
+.enneper-colab button {{ cursor:pointer; }}
+.enneper-colab .colunas {{ display:flex; gap:0 12px; flex-wrap:wrap; }}
+.enneper-colab .superficie {{ flex:2 1 465px; min-width:0; }}
+.enneper-colab .lado {{ flex:1 1 285px; min-width:0; }}
+.enneper-colab .ficha {{ line-height:1.65; }}
+.enneper-colab .mensagem:empty {{ display:none; }}
+</style>
+<div id="{identificador}" class="enneper-colab">
+  <form>
+    <div class="linha">
+      {slider("raio")}{slider("resolucao")}
+      <label>Visualização <select name="modo">{opcoes}</select></label>{slider("opacidade")}
+    </div>
+    <div class="linha"><b>Raio de referência</b> {atalhos}
+      <button type="button" data-reset>Restaurar padrões</button></div>
+    <div class="indicadores">{primeiro["indicadores"]}</div>
+    <div class="linha"><b>Ponto no disco</b> {slider("fracao")}{slider("angulo")}</div>
+    <div class="linha">{caixas}</div>
+  </form>
+  <div class="mensagem" role="status">Carregando as figuras…</div>
+  <div class="colunas">
+    <div class="superficie"></div>
+    <div class="lado"><div class="dominio"></div><div class="ficha">{primeiro["ficha"]}</div></div>
+  </div>
+</div>
+<script src="https://cdn.plot.ly/plotly-{get_plotlyjs_version()}.min.js"></script>
+<script>
+(() => {{
+    const raiz = document.getElementById('{identificador}');
+    const form = raiz.querySelector('form');
+    const raio = form.elements.raio;
+    const controles = [...form.querySelectorAll('input, select')];
+    const graficos = ['superficie', 'dominio'];
+    const mensagem = raiz.querySelector('.mensagem');
+    const dadosIniciais = {estados_iniciais};
+    let raioSelecionado = raio.valueAsNumber;
+    let revisao = 0;
+    let pendente = false;
+    let atualizando = false;
+
+    const ler = controle => controle.type === 'checkbox' ? controle.checked
+        : controle.type === 'range' ? controle.valueAsNumber : controle.value;
+    const mostrarLeituras = () => {{
+        for (const controle of form.querySelectorAll('input[type=range]')) {{
+            const valor = controle === raio ? raioSelecionado : controle.valueAsNumber;
+            controle.parentElement.querySelector('output').value = valor.toFixed(Number(controle.dataset.casas));
+        }}
+    }};
+
+    async function desenhar(dados, metodo) {{
+        await Promise.all(graficos.map(nome => Plotly[metodo](
+            raiz.querySelector('.' + nome), dados[nome].data, dados[nome].layout, {{responsive: true}}
+        )));
+        for (const nome of ['indicadores', 'ficha']) {{
+            raiz.querySelector('.' + nome).innerHTML = dados[nome];
+        }}
+    }}
+
+    async function atualizar() {{
+        pendente = true;
+        if (atualizando) return;
+        atualizando = true;
+        try {{
+            while (pendente) {{
+                pendente = false;
+                const valores = Object.fromEntries(controles.map(c => [c.name, ler(c)]));
+                valores.raio = raioSelecionado;
+                const resposta = await google.colab.kernel.invokeFunction('{callback}', [valores, revisao], {{}});
+                await desenhar(resposta.data['application/json'], 'react');
+            }}
+            mensagem.textContent = '';
+        }} catch (erro) {{
+            mensagem.textContent = 'Execute a célula novamente para atualizar o painel.';
+            console.error(erro);
+        }} finally {{
+            atualizando = false;
+        }}
+    }}
+
+    desenhar(dadosIniciais, 'newPlot').then(() => {{
+        mensagem.textContent = '';
+        form.addEventListener('input', evento => {{
+            if (evento.target === raio) raioSelecionado = raio.valueAsNumber;
+            mostrarLeituras();
+            if (evento.target === raio) atualizar();
+        }});
+        form.addEventListener('change', evento => {{
+            if (evento.target !== raio) atualizar();
+        }});
+        for (const botao of form.querySelectorAll('[data-raio]')) {{
+            botao.addEventListener('click', () => {{
+                raioSelecionado = Number(botao.dataset.raio);
+                raio.value = raioSelecionado;
+                mostrarLeituras();
+                atualizar();
+            }});
+        }}
+        form.querySelector('[data-reset]').addEventListener('click', () => {{
+            form.reset();
+            raioSelecionado = raio.valueAsNumber;
+            revisao++;
+            mostrarLeituras();
+            atualizar();
+        }});
+    }}).catch(erro => {{
+        mensagem.textContent = 'Não foi possível carregar as figuras. Execute a célula novamente.';
+        console.error(erro);
+    }});
+}})();
+</script>
+""")
 
 
 def painel_enneper():
@@ -359,133 +568,53 @@ def painel_enneper():
     if "google.colab" in sys.modules:
         return painel_colab()
 
-    raio, modo = controle_raio(True), seletor_modo()
-    resolucao = widgets.IntSlider(
-        value=RESOLUCAO_INICIAL, min=8, max=42, description="Anéis", style=ESTILO_SLIDER,
-        continuous_update=False, layout=widgets.Layout(width="225px"),
-    )
-    opacidade = widgets.FloatSlider(
-        value=0.94, min=0.15, max=1, step=0.01, description="Opacidade",
-        continuous_update=False, style=ESTILO_SLIDER, layout=widgets.Layout(width="225px"),
-    )
-    fracao = widgets.FloatSlider(
-        value=0.56, min=0, max=1, step=0.01, description="ρ/r",
-        continuous_update=False, style=ESTILO_SLIDER, layout=widgets.Layout(width="245px"),
-    )
-    angulo = widgets.IntSlider(
-        value=35, min=0, max=359, description="θ (°)", continuous_update=False,
-        style=ESTILO_SLIDER, layout=widgets.Layout(width="245px"),
-    )
+    raio, modo = controle_slider("raio", continuo=True), seletor_modo()
+    resolucao = controle_slider("resolucao")
+    opacidade = controle_slider("opacidade")
+    fracao = controle_slider("fracao")
+    angulo = controle_slider("angulo")
     opcoes = {
         chave: widgets.Checkbox(
-            value=chave in ("bordo", "duplas"), description=rotulo, indent=False,
+            value=inicial, description=rotulo, indent=False,
             layout=widgets.Layout(width="auto", margin="0 15px 0 0"),
         )
-        for chave, rotulo in [
-            ("bordo", "Bordo"), ("malha", "Malha"), ("tangentes", "Tangentes"),
-            ("normal", "Normal"), ("plano", "Plano tangente"),
-            ("secoes", "Seções principais"), ("duplas", "Autointerseções"),
-        ]
+        for chave, rotulo, inicial in CAMADAS
     }
+
     figura, dominio = figura_dashboard(), painel_dominio()
-    (superficie, bordo, grade, dupla_a, dupla_b, extremos, plano, secao_u, secao_v,
-     seta_u, seta_v, seta_n, ponto) = figura.data
+    superficie, bordo = figura.data[:2]
     indicadores, ficha = widgets.HTML(), widgets.HTML()
     ajustando = False
     revisao = 0
     uv_unitario = None
     circulo_unitario = circunferencia(1)
 
-    def ativo(chave):
-        return opcoes[chave].value
+    def camadas_ativas():
+        return {chave: controle.value for chave, controle in opcoes.items()}
 
     def atualizar_cores(uv, z):
         colorir(superficie, modo.value, uv, z, raio.value)
 
     def atualizar_malha():
-        uv = raio.value*uv_unitario
-        xyz = enneper(*uv)
-        # O FigureWidget reconcilia as listas com os valores enviados pelo navegador.
-        superficie.x, superficie.y, superficie.z = xyz.tolist()
-        superficie.customdata = uv.T.tolist()
-        atualizar_cores(uv, xyz[2])
+        preencher_malha(superficie, raio.value*uv_unitario, modo.value, raio.value)
 
     def atualizar_ponto(_=None):
         if ajustando:
             return
-        r = raio.value
-        u, v = polar(fracao.value*r, np.deg2rad(angulo.value))
-        p, a, b, n, (kg, hm, ka, kb) = dados_ponto(u, v)
-        tang_u, tang_v = a/np.linalg.norm(a), b/np.linalg.norm(b)
-        escala = 0.24*r*np.sqrt(1+r*r)
-        mostrar_ponto = modo.value != "bordo"
         with figura.batch_update(), dominio.batch_update():
-            ponto.x, ponto.y, ponto.z = p[:, None].tolist()
-            dominio.data[1].x, dominio.data[1].y = [u], [v]
-            if mostrar_ponto and ativo("plano"):
-                cantos = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
-                xyz = np.column_stack([p + 0.65*escala*(s*tang_u + t*tang_v) for s, t in cantos])
-                plano.x, plano.y, plano.z = xyz.tolist()
-            vetores = [
-                (seta_u, tang_u, n, "tangentes"), (seta_v, tang_v, n, "tangentes"),
-                (seta_n, n, tang_u, "normal"),
-            ]
-            for seta, versor, transversal, chave in vetores:
-                if mostrar_ponto and ativo(chave):
-                    ponta = p + escala*versor
-                    base = ponta - 0.24*escala*versor
-                    asa = 0.11*escala*transversal
-                    xyz = np.column_stack([p, ponta, base + asa, ponta, base - asa])
-                    seta.x, seta.y, seta.z = xyz.tolist()
-            if mostrar_ponto and ativo("secoes"):
-                limite = min(0.35, 0.75*escala)
-                passo = np.linspace(-limite, limite, 31)
-                for secao, tangente, k in [(secao_u, tang_u, ka), (secao_v, tang_v, kb)]:
-                    xyz = p[:, None] + tangente[:, None]*passo + n[:, None]*(k*passo**2/2)
-                    secao.x, secao.y, secao.z = xyz.tolist()
-
-        def vetor(valores):
-            return "(" + ", ".join(f"{q:.4f}" for q in valores) + ")"
-
-        ficha.value = (
-            f'<div style="border-top:1px solid {BORDA}; padding:10px 4px; color:{ESCURO}">'
-            f'<b>Ponto hiperbólico</b><br>(u, v) = {vetor((u, v))}<br>'
-            f'X = {vetor(p)}<br>Xᵤ = {vetor(a)}<br>Xᵥ = {vetor(b)}<br>N = {vetor(n)}<br>'
-            f'K = {kg:.5g} · H = {hm:g}<br>k₁ = {ka:.5g} · k₂ = {kb:.5g}</div>'
-        )
+            ficha.value = preencher_ponto(
+                figura, dominio, raio.value, fracao.value, angulo.value, modo.value, camadas_ativas(),
+            )
 
     def atualizar_camadas(_=None):
         if ajustando:
             return
-        r, modo_atual = raio.value, modo.value
-        isolado = modo_atual == "bordo"
-        mostrar_grade = not isolado and (ativo("malha") or modo_atual == "malha")
-        mostrar_extremos = not isolado and ativo("duplas") and r >= RAIO_CRITICO
-        mostrar_duplas = mostrar_extremos and r > RAIO_CRITICO
         with figura.batch_update():
-            superficie.visible = modo_atual not in ("bordo", "malha")
-            bordo.visible = isolado or ativo("bordo")
-            grade.visible = mostrar_grade
-            if mostrar_grade:
-                xyz = linhas_parametricas(r)
-                grade.x, grade.y, grade.z = np.where(np.isnan(xyz), None, xyz).tolist()
-            extremos.visible = mostrar_extremos
-            dupla_a.visible = dupla_b.visible = mostrar_duplas
-            if mostrar_duplas:
-                for traco, xyz in zip((dupla_a, dupla_b), curvas_duplas(r)):
-                    traco.x, traco.y, traco.z = xyz.tolist()
-            ponto.visible = not isolado
-            plano.visible = not isolado and ativo("plano")
-            seta_u.visible = seta_v.visible = not isolado and ativo("tangentes")
-            seta_n.visible = not isolado and ativo("normal")
-            secao_u.visible = secao_v.visible = not isolado and ativo("secoes")
+            preencher_camadas(figura, raio.value, modo.value, camadas_ativas())
             atualizar_ponto()
 
     def atualizar_titulo():
-        figura.layout.title = dict(
-            text="H = 0 em todo o disco" if modo.value == "H" else modo.label, x=0.035,
-            font=dict(size=17),
-        )
+        figura.layout.title = titulo_modo(modo.value)
 
     def atualizar_modo(_):
         if ajustando:
@@ -499,23 +628,11 @@ def painel_enneper():
         if ajustando:
             return
         r = raio.value
-        limite = 1.12*r
         with figura.batch_update(), dominio.batch_update():
             atualizar_malha()
-            disco = r*circulo_unitario
-            bordo.x, bordo.y, bordo.z = enneper(*disco).tolist()
-            dominio.data[0].x, dominio.data[0].y = disco.tolist()
-            dominio.layout.xaxis.range = dominio.layout.yaxis.range = [-limite, limite]
+            preencher_disco(bordo, dominio, r*circulo_unitario, r)
             atualizar_camadas()
-        area, comprimento = area_bordo(r)
-        estabilidade, intersecoes = estado_raio(r)
-        indicadores.value = (
-            f'<div style="padding:10px 12px; border-top:1px solid {BORDA}; '
-            f'border-bottom:1px solid {BORDA}; color:{ESCURO}; line-height:1.7">'
-            f'<b>r = {r:.5g}</b> &nbsp; H = 0 &nbsp; A = {area:.4f} unid.² '
-            f'&nbsp; L = {comprimento:.4f} unid.<br>'
-            f'<b>Estabilidade</b> {estabilidade} &nbsp; <b>Autointerseções</b> {intersecoes}</div>'
-        )
+        indicadores.value = texto_indicadores(r)
 
     def definir_topologia():
         nonlocal uv_unitario
@@ -535,10 +652,14 @@ def painel_enneper():
     def restaurar(_):
         nonlocal ajustando, revisao
         ajustando = True
-        raio.value, resolucao.value, modo.value, opacidade.value = RAIO_INICIAL, RESOLUCAO_INICIAL, "uniforme", 0.94
-        fracao.value, angulo.value = 0.56, 35
-        for chave, controle in opcoes.items():
-            controle.value = chave in ("bordo", "duplas")
+        for nome, controle in [
+            ("raio", raio), ("resolucao", resolucao), ("opacidade", opacidade),
+            ("fracao", fracao), ("angulo", angulo),
+        ]:
+            controle.value = CONTROLES[nome][4]
+        modo.value = "uniforme"
+        for chave, _, inicial in CAMADAS:
+            opcoes[chave].value = inicial
         ajustando = False
         revisao += 1
         with figura.batch_update():
