@@ -120,6 +120,9 @@ MODOS = [
     ("Malha paramétrica", "malha"), ("Curva de bordo", "bordo"),
 ]
 
+ROTULOS_MODO = {modo: rotulo for rotulo, modo in MODOS}
+
+
 def estado_raio(r):
     if np.isclose(r, 1, rtol=0, atol=1e-12):
         estabilidade = "Crítica · segunda variação degenerada"
@@ -232,7 +235,7 @@ def colorir(traco, modo, uv, z, r):
         else:
             valores, limites = -k1, (-2, -k1_bordo)
     titulo, escala = ESCALAS[modo]
-    traco.intensity = valores
+    traco.intensity = np.asarray(valores).tolist()
     traco.colorscale, traco.cmin, traco.cmax = escala, *limites
     traco.colorbar = dict(title=titulo, thickness=13, len=0.62, x=0.97)
 
@@ -252,43 +255,103 @@ def seletor_modo():
     )
 
 
+def figura_colab(r, modo):
+    """Prepara a figura exibida diretamente na saída de uma célula do Colab."""
+    figura = figura_base(r, so_bordo=modo in ("bordo", "malha"))
+    if modo == "malha":
+        figura.data[0].visible = False
+        traco = linha_3d("Malha", AZUL, 3)
+        traco.x, traco.y, traco.z = linhas_parametricas(r)
+        figura.add_trace(traco)
+    elif modo != "bordo":
+        traco = figura.data[0]
+        colorir(traco, modo, np.asarray(traco.customdata).T, np.asarray(traco.z), r)
+
+    titulo = "H = 0 em todo o disco" if modo == "H" else ROTULOS_MODO[modo]
+    figura.update_layout(title_text=titulo)
+    return figura
+
+
 def painel_colab():
-    """Redesenha a figura sem depender de FigureWidget."""
-    raio, modo = controle_raio(False), seletor_modo()
-    saida = widgets.Output()
-    reset = widgets.Button(description="Restaurar padrões", layout=widgets.Layout(width="155px"))
-    ajustando = False
+    """Exibe controles e gráfico na mesma saída HTML."""
+    from json import loads
 
-    def atualizar(_=None):
-        if ajustando:
-            return
-        r = raio.value
-        figura = figura_base(r, so_bordo=modo.value in ("bordo", "malha"))
-        if modo.value == "malha":
-            figura.data[0].visible = False
-            traco = linha_3d("Malha", AZUL, 3)
-            traco.x, traco.y, traco.z = linhas_parametricas(r)
-            figura.add_trace(traco)
-        elif modo.value != "bordo":
-            traco = figura.data[0]
-            colorir(traco, modo.value, np.asarray(traco.customdata).T, np.asarray(traco.z), r)
-        figura.update_layout(title_text="H = 0 em todo o disco" if modo.value == "H" else modo.label)
-        with saida:
-            saida.clear_output(wait=True)
-            figura.show(renderer="colab")
+    from google.colab import output
+    from IPython.display import HTML, JSON
 
-    def restaurar(_):
-        nonlocal ajustando
-        ajustando = True
-        raio.value, modo.value = RAIO_INICIAL, "uniforme"
-        ajustando = False
-        atualizar()
+    def atualizar(r, modo, revisao):
+        r = float(r)
+        if not 0.1 <= r <= 3 or modo not in ROTULOS_MODO:
+            raise ValueError("Raio ou modo de visualização inválido.")
+        figura = figura_colab(r, modo)
+        figura.layout.scene.uirevision = f"camera-colab-{int(revisao)}"
+        return JSON(loads(figura.to_json()))
 
-    raio.observe(atualizar, names="value")
-    modo.observe(atualizar, names="value")
-    reset.on_click(restaurar)
-    atualizar()
-    return widgets.VBox([widgets.HBox([raio, modo, reset]), saida])
+    output.register_callback("enneper.figura", atualizar)
+
+    opcoes = "".join(f'<option value="{modo}">{rotulo}</option>' for rotulo, modo in MODOS)
+    controles = f"""
+<div class="enneper-controles" style="display:flex; align-items:center; flex-wrap:wrap;
+     gap:10px 18px; padding:10px 14px; background:#f3f7f9; color:#15354b; font:14px system-ui">
+  <label>Raio r
+    <input type="range" min="0.1" max="3" step="0.01" value="{RAIO_INICIAL}"
+           style="accent-color:#0057b8; vertical-align:middle">
+    <output>{RAIO_INICIAL:.3f}</output>
+  </label>
+  <label>Visualização <select>{opcoes}</select></label>
+  <button type="button">Restaurar padrões</button>
+  <span role="status">Carregando a figura…</span>
+</div>
+"""
+    script = """
+const grafico = document.getElementById('{plot_id}');
+const controles = grafico.closest('.enneper-colab').querySelector('.enneper-controles');
+const raio = controles.querySelector('input');
+const leitura = controles.querySelector('output');
+const modo = controles.querySelector('select');
+const reset = controles.querySelector('button');
+const estado = controles.querySelector('[role="status"]');
+let pedido = 0;
+let revisao = 0;
+
+async function atualizar() {
+    const atual = ++pedido;
+    estado.textContent = 'Atualizando…';
+    try {
+        const resposta = await google.colab.kernel.invokeFunction(
+            'enneper.figura', [raio.valueAsNumber, modo.value, revisao], {}
+        );
+        if (atual !== pedido) return;
+        const figura = resposta.data['application/json'];
+        await Plotly.react(grafico, figura.data, figura.layout, {responsive: true});
+        estado.textContent = '';
+    } catch (erro) {
+        if (atual === pedido) {
+            estado.textContent = 'Execute a célula novamente para atualizar a figura.';
+        }
+        console.error(erro);
+    }
+}
+
+raio.addEventListener('input', () => { leitura.value = raio.valueAsNumber.toFixed(3); });
+raio.addEventListener('change', atualizar);
+modo.addEventListener('change', atualizar);
+reset.addEventListener('click', () => {
+    raio.value = raio.defaultValue;
+    leitura.value = raio.valueAsNumber.toFixed(3);
+    modo.selectedIndex = 0;
+    revisao++;
+    atualizar();
+});
+estado.textContent = '';
+"""
+    figura = figura_colab(RAIO_INICIAL, "uniforme")
+    figura.layout.scene.uirevision = "camera-colab-0"
+    grafico = figura.to_html(
+        full_html=False, include_plotlyjs="cdn", post_script=script,
+        config={"responsive": True},
+    )
+    return HTML(f'<div class="enneper-colab">{controles}{grafico}</div>')
 
 
 def painel_enneper():
@@ -341,10 +404,11 @@ def painel_enneper():
 
     def atualizar_malha():
         uv = raio.value*uv_unitario
-        x, y, z = enneper(*uv)
-        superficie.x, superficie.y, superficie.z = x, y, z
-        superficie.customdata = uv.T
-        atualizar_cores(uv, z)
+        xyz = enneper(*uv)
+        # O FigureWidget reconcilia as listas com os valores enviados pelo navegador.
+        superficie.x, superficie.y, superficie.z = xyz.tolist()
+        superficie.customdata = uv.T.tolist()
+        atualizar_cores(uv, xyz[2])
 
     def atualizar_ponto(_=None):
         if ajustando:
@@ -356,13 +420,12 @@ def painel_enneper():
         escala = 0.24*r*np.sqrt(1+r*r)
         mostrar_ponto = modo.value != "bordo"
         with figura.batch_update(), dominio.batch_update():
-            ponto.x, ponto.y, ponto.z = p[:, None]
+            ponto.x, ponto.y, ponto.z = p[:, None].tolist()
             dominio.data[1].x, dominio.data[1].y = [u], [v]
             if mostrar_ponto and ativo("plano"):
                 cantos = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
-                plano.x, plano.y, plano.z = np.column_stack([
-                    p + 0.65*escala*(s*tang_u + t*tang_v) for s, t in cantos
-                ])
+                xyz = np.column_stack([p + 0.65*escala*(s*tang_u + t*tang_v) for s, t in cantos])
+                plano.x, plano.y, plano.z = xyz.tolist()
             vetores = [
                 (seta_u, tang_u, n, "tangentes"), (seta_v, tang_v, n, "tangentes"),
                 (seta_n, n, tang_u, "normal"),
@@ -372,14 +435,14 @@ def painel_enneper():
                     ponta = p + escala*versor
                     base = ponta - 0.24*escala*versor
                     asa = 0.11*escala*transversal
-                    seta.x, seta.y, seta.z = np.column_stack([p, ponta, base + asa, ponta, base - asa])
+                    xyz = np.column_stack([p, ponta, base + asa, ponta, base - asa])
+                    seta.x, seta.y, seta.z = xyz.tolist()
             if mostrar_ponto and ativo("secoes"):
                 limite = min(0.35, 0.75*escala)
                 passo = np.linspace(-limite, limite, 31)
                 for secao, tangente, k in [(secao_u, tang_u, ka), (secao_v, tang_v, kb)]:
-                    secao.x, secao.y, secao.z = (
-                        p[:, None] + tangente[:, None]*passo + n[:, None]*(k*passo**2/2)
-                    )
+                    xyz = p[:, None] + tangente[:, None]*passo + n[:, None]*(k*passo**2/2)
+                    secao.x, secao.y, secao.z = xyz.tolist()
 
         def vetor(valores):
             return "(" + ", ".join(f"{q:.4f}" for q in valores) + ")"
@@ -404,12 +467,13 @@ def painel_enneper():
             bordo.visible = isolado or ativo("bordo")
             grade.visible = mostrar_grade
             if mostrar_grade:
-                grade.x, grade.y, grade.z = linhas_parametricas(r)
+                xyz = linhas_parametricas(r)
+                grade.x, grade.y, grade.z = np.where(np.isnan(xyz), None, xyz).tolist()
             extremos.visible = mostrar_extremos
             dupla_a.visible = dupla_b.visible = mostrar_duplas
             if mostrar_duplas:
                 for traco, xyz in zip((dupla_a, dupla_b), curvas_duplas(r)):
-                    traco.x, traco.y, traco.z = xyz
+                    traco.x, traco.y, traco.z = xyz.tolist()
             ponto.visible = not isolado
             plano.visible = not isolado and ativo("plano")
             seta_u.visible = seta_v.visible = not isolado and ativo("tangentes")
@@ -439,8 +503,8 @@ def painel_enneper():
         with figura.batch_update(), dominio.batch_update():
             atualizar_malha()
             disco = r*circulo_unitario
-            bordo.x, bordo.y, bordo.z = enneper(*disco)
-            dominio.data[0].x, dominio.data[0].y = disco
+            bordo.x, bordo.y, bordo.z = enneper(*disco).tolist()
+            dominio.data[0].x, dominio.data[0].y = disco.tolist()
             dominio.layout.xaxis.range = dominio.layout.yaxis.range = [-limite, limite]
             atualizar_camadas()
         area, comprimento = area_bordo(r)
@@ -456,7 +520,7 @@ def painel_enneper():
     def definir_topologia():
         nonlocal uv_unitario
         uv_unitario, faces = malha_disco(1, resolucao.value, 4*resolucao.value)
-        superficie.i, superficie.j, superficie.k = faces.T
+        superficie.i, superficie.j, superficie.k = faces.T.tolist()
 
     def mudar_resolucao(_):
         if not ajustando:
