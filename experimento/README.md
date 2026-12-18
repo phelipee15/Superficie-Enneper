@@ -15,4 +15,7 @@ Abra a seção 6 do [notebook](../Superficie_Enneper.ipynb) e selecione o raio u
 
 Confronte a forma do contorno, as partes altas e baixas e a simetria. Informe o que foi observado e o que é uma explicação possível. A perspectiva, a emenda, os desvios na dobra e a drenagem da película podem influenciar a comparação. A comparação é qualitativa, salvo se o grupo medir grandezas com uma referência de escala e descrever o método.
 
-**Registros disponíveis no momento** Aguardando a construção e as fotos do grupo.
+## Registros disponíveis
+
+- [Vídeo do ensaio no YouTube](https://www.youtube.com/watch?v=-t9TFM_-Wvw)
+- Fotos do ensaio na seção 7 do [relatório do projeto](../docs/relatorio-enneper.pdf).

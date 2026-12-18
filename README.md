@@ -19,3 +19,14 @@ py -3.13 -m venv .venv
 ```
 
 Abra `Superficie_Enneper.ipynb` e execute todas as células. No VS Code, use **Selecionar Kernel → Ambientes do Python** e escolha `.venv\Scripts\python.exe`. Os controles também atualizam durante o arraste.
+
+## Relatório e slides
+
+- [Relatório do projeto (PDF)](docs/relatorio-enneper.pdf)
+- [Slides da apresentação (PDF)](docs/slides-enneper.pdf)
+
+## Registros do experimento
+
+[Vídeo do ensaio no YouTube](https://www.youtube.com/watch?v=-t9TFM_-Wvw)
+
+As fotos do ensaio estão na seção 7 do relatório.
